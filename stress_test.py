@@ -27,10 +27,13 @@ def mean_ci(values, z=1.96):
 def run(seeds, periods, cost):
     """Return {strategy name: [total return % for each seed]}. All strategies see the same prices."""
     returns = {name: [] for name in STRATEGIES}
+    # Long enough for every strategy to have its signal ready on the first traded bar.
+    warmup = max(cls().warmup for cls in STRATEGIES.values())
     for seed in range(seeds):
-        paths = backtest.simulate_history(periods=periods, seed=seed)
+        paths = backtest.simulate_history(periods=periods + warmup, seed=seed)
         for name, cls in STRATEGIES.items():
-            returns[name].append(backtest.run_backtest(paths, cls(), cost=cost)["metrics"]["total_return_pct"])
+            result = backtest.run_backtest(paths, cls(), cost=cost, warmup=warmup)
+            returns[name].append(result["metrics"]["total_return_pct"])
     return returns
 
 

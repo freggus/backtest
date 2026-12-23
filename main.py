@@ -310,15 +310,21 @@ def do_backtest(mode, market, args_):
     periods_per_year = int(kv.pop("ppy", 252))
     chart_path = kv.pop("chart", None)
 
+    sim_args = {k: kv.pop(k) for k in ("periods", "seed") if k in kv} if mode == "sim" else {}
+    real_args = {k: kv.pop(k) for k in ("period", "interval", "start", "end") if k in kv} if mode == "real" else {}
+    strategy = strategy_cls(**kv)  # what's left are strategy settings
+    warmup = strategy.warmup
+
     if mode == "sim":
-        periods = int(kv.pop("periods", 252))
-        seed = kv.pop("seed", None)
-        price_paths = backtest.simulate_history(periods=periods, symbols=symbols_arg, seed=seed)
+        periods = int(sim_args.get("periods", 252))
+        price_paths = backtest.simulate_history(
+            periods=periods + warmup, symbols=symbols_arg, seed=sim_args.get("seed")
+        )
     else:
-        period = kv.pop("period", "1y")
-        interval = kv.pop("interval", "1d")
-        start = kv.pop("start", None)
-        end = kv.pop("end", None)
+        period = real_args.get("period", "1y")
+        interval = real_args.get("interval", "1d")
+        start = real_args.get("start")
+        end = real_args.get("end")
         for label, value in (("start", start), ("end", end)):
             if value is not None and not DATE_RE.match(str(value)):
                 print(f"'{label}' should be YYYY-MM-DD (got '{value}') — ignoring it, using period={period} instead.")
@@ -331,7 +337,9 @@ def do_backtest(mode, market, args_):
             print("No symbols to backtest. e.g.: backtest sma_crossover AAPL,MSFT")
             return
         try:
-            price_paths = backtest.fetch_history(symbols, period=period, interval=interval, start=start, end=end)
+            price_paths, warmup = backtest.fetch_history(
+                symbols, period=period, interval=interval, start=start, end=end, warmup=warmup
+            )
         except RuntimeError as e:
             print(str(e))
             return
@@ -340,17 +348,24 @@ def do_backtest(mode, market, args_):
         print("No price history available to backtest.")
         return
 
-    strategy = strategy_cls(**kv)
-    result = backtest.run_backtest(price_paths, strategy, alloc=alloc, periods_per_year=periods_per_year, cost=cost)
+    result = backtest.run_backtest(
+        price_paths, strategy, alloc=alloc, periods_per_year=periods_per_year, cost=cost, warmup=warmup
+    )
     # The benchmark ignores alloc: it is always fully invested, in equal shares.
     benchmark = backtest.run_backtest(
-        price_paths, STRATEGIES["buy_and_hold"](), periods_per_year=periods_per_year, cost=cost
+        price_paths, STRATEGIES["buy_and_hold"](), periods_per_year=periods_per_year, cost=cost, warmup=warmup
     )
 
-    n_bars = min(len(v) for v in price_paths.values())
+    n_bars = min(len(v) for v in price_paths.values()) - warmup
     print(f"\nBacktest: {strategy.name} on {', '.join(sorted(price_paths))} over {n_bars} bars, {cost:.2%} cost per trade")
     print_metrics_row(strategy.name, result["metrics"])
     print_metrics_row("buy_and_hold", benchmark["metrics"])
+    share = result["metrics"]["avg_invested_pct"]
+    less = backtest.hold_less(benchmark["equity_curve"], share / 100, periods_per_year)
+    print(
+        f"  Buy and hold with only {share:.0f}% invested, like the strategy: return {less['total_return_pct']:+.2f}%   "
+        f"sharpe {less['sharpe']:.2f}   max dd {less['max_drawdown_pct']:.2f}%"
+    )
 
     if chart_path:
         backtest.save_comparison_chart(

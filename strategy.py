@@ -11,6 +11,7 @@ by the strategy itself — this keeps strategies simple to write and test.
 class Strategy:
     name = "base"
     description = ""
+    warmup = 0  # bars of earlier prices needed before the first signal
 
     def __init__(self, **params):
         self.params = params
@@ -38,6 +39,7 @@ class SmaCrossover(Strategy):
         super().__init__(fast=fast, slow=slow, **params)
         self.fast = int(fast)
         self.slow = int(slow)
+        self.warmup = self.slow
 
     def generate_signal(self, price_history, position_qty):
         if len(price_history) <= self.slow:
@@ -64,6 +66,7 @@ class Momentum(Strategy):
         super().__init__(lookback=lookback, threshold=threshold, **params)
         self.lookback = int(lookback)
         self.threshold = float(threshold)
+        self.warmup = self.lookback
 
     def generate_signal(self, price_history, position_qty):
         if len(price_history) <= self.lookback:
@@ -86,6 +89,7 @@ class MeanReversion(Strategy):
         super().__init__(window=window, band=band, **params)
         self.window = int(window)
         self.band = float(band)
+        self.warmup = self.window
 
     def generate_signal(self, price_history, position_qty):
         if len(price_history) <= self.window:

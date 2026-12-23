@@ -4,7 +4,7 @@ import unittest
 from datetime import date
 
 import backtest
-from strategy import STRATEGIES, BuyAndHold, Strategy
+from strategy import STRATEGIES, BuyAndHold, Momentum, Strategy
 
 
 class FlipFlop(Strategy):
@@ -46,6 +46,27 @@ class BacktestTests(unittest.TestCase):
         d = [date(2026, 1, n) for n in (5, 6, 7, 8)]
         series = {"A": {d[0]: 1.0, d[1]: 2.0, d[2]: 3.0, d[3]: 4.0}, "B": {d[0]: 10.0, d[2]: 30.0, d[3]: 40.0}}
         self.assertEqual(backtest.align_by_date(series), {"A": [1.0, 3.0, 4.0], "B": [10.0, 30.0, 40.0]})
+
+    def test_warmup_lets_a_strategy_trade_from_the_first_bar(self):
+        prices = [100.0 + i for i in range(40)]
+        cold = backtest.run_backtest({"A": prices[20:]}, Momentum(lookback=10, threshold=0), cost=0)["metrics"]
+        warm = backtest.run_backtest({"A": prices}, Momentum(lookback=10, threshold=0), cost=0, warmup=20)["metrics"]
+        self.assertLess(cold["avg_invested_pct"], 55)
+        self.assertGreater(warm["avg_invested_pct"], 99)
+
+    def test_warmup_bars_are_not_scored(self):
+        r = backtest.run_backtest({"A": [1.0, 50.0, 100.0, 110.0]}, BuyAndHold(), cost=0, warmup=2)
+        self.assertEqual(len(r["equity_curve"]), 3)  # starting cash, then two traded bars
+        self.assertAlmostEqual(r["metrics"]["total_return_pct"], 10.0, places=6)
+
+    def test_holding_less_shrinks_the_result(self):
+        m = backtest.hold_less([100.0, 80.0, 110.0], 0.5)
+        self.assertAlmostEqual(m["total_return_pct"], 5.0)
+        self.assertAlmostEqual(m["max_drawdown_pct"], -10.0)
+
+    def test_period_start(self):
+        self.assertEqual(backtest.period_start("1y", date(2026, 7, 1)), date(2025, 7, 1))
+        self.assertIsNone(backtest.period_start("max"))
 
 
 if __name__ == "__main__":

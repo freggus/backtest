@@ -13,24 +13,59 @@ point to a bug, such as the backtester letting it see future prices.
 
 | Strategy | Return vs buy and hold, no costs (95% CI) | With 0.1% cost per trade (95% CI) | Best single run, no costs |
 |---|---|---|---|
-| `sma_crossover` | +0.11 (-0.14 to +0.36) | -0.60 (-0.84 to -0.35) | +12.7% |
-| `momentum` | +0.06 (-0.16 to +0.29) | -0.80 (-1.03 to -0.58) | +16.1% |
-| `mean_reversion` | -0.05 (-0.29 to +0.20) | -0.27 (-0.51 to -0.02) | +9.2% |
+| `sma_crossover` | +0.06 (-0.17 to +0.29) | -0.76 (-0.99 to -0.54) | +13.1% |
+| `momentum` | +0.04 (-0.17 to +0.25) | -0.87 (-1.08 to -0.65) | +17.9% |
+| `mean_reversion` | -0.08 (-0.32 to +0.17) | -0.32 (-0.57 to -0.08) | +10.0% |
 
 Differences are in percentage points.
 
 - **No false edge.** Without costs, every interval includes zero.
 - **Costs matter.** At 0.1% per trade, all three do worse than buy and hold, because they trade more often.
-- **One backtest proves very little.** The luckiest runs made 9-16% with no edge at all.
+- **One backtest proves very little.** The luckiest runs made 10-18% with no edge at all.
 
 This checks the backtester. It doesn't show whether these strategies work on real markets.
 
 ```bash
-python stress_test.py      # about 45 seconds
+python stress_test.py      # about a minute
 python -m unittest         # tests for the fixes below
 ```
 
+## A good result that didn't hold up
+
+The first version made a momentum strategy look very good at limiting losses in the 2022 bear market, on 20
+large US stocks. Its worst fall was 6.7%, against 28.8% for buy and hold. Most of that came from two mistakes:
+
+- **The strategy sat out half the year.** It looks back 120 trading days, and the data started in January, so it
+  couldn't trade until late June. By then much of the fall had already happened.
+- **The benchmark was badly weighted.** The first stocks in the list got most of the money.
+
+With earlier prices to look back on, equal shares and a 0.1% trading cost:
+
+| 2022 | Return | Worst fall |
+|---|---|---|
+| Buy and hold | -8.3% | -19.6% |
+| Momentum, 46% invested on average | -7.2% | -10.2% |
+| 46% in buy and hold, the rest in cash | -3.8% | -9.1% |
+
+The strategy fell less than buy and hold because it held less stock. Simply holding less did slightly better.
+In 2023-25 it returned 62%, against 149% for buy and hold, or 120% for buy and hold with the same average
+amount invested (81%).
+
+The stocks were picked with hindsight, as large companies today, which flatters every row. This is also one
+strategy setting in two periods.
+
+To repeat it, start `python main.py --mode real` and enter this as one line:
+
+```
+backtest momentum AAPL,MSFT,NVDA,JPM,BAC,V,JNJ,UNH,XOM,CVX,AMZN,HD,WMT,PG,CAT,HON,LIN,NEE,GOOGL,META start=2022-01-01 end=2022-12-31 lookback=120 threshold=0.03
+```
+
+Yahoo revises its past prices, so results may differ slightly.
+
 ### What the first version got wrong
+
+- **Strategies started with no price history**, so they sat in cash until they had enough. Backtests now load
+  earlier prices first. Those bars aren't traded or scored.
 
 - **The benchmark was mostly cash.** Buy and hold put 20% of its remaining cash into each symbol, so with one
   symbol 80% was never invested. Strategies were limited in the same way, so gaps between them and the benchmark
@@ -105,12 +140,18 @@ backtest momentum AAPL,MSFT period=2y interval=1d lookback=10 threshold=0.03   #
   (fraction of trade value lost on each buy and sell, default 0.001), `ppy=` (periods per year for
   annualising/Sharpe, default 252), `chart=file.png` (saves an equity-curve
   comparison). Sim-only: `periods=`, `seed=`. Real-only: `period=`, `interval=`
-  (same syntax as `yfinance`, e.g. `period=2y interval=1d`). Anything else is
+  (same syntax as `yfinance`, e.g. `period=2y interval=1d`), or `start=` and `end=`
+  dates instead of `period=`. Anything else is
   passed straight to the strategy (e.g. `fast=`, `slow=`).
 - Every backtest also runs `buy_and_hold` on the same data for comparison —
   a strategy that doesn't beat it isn't adding value. The benchmark is always fully
   invested, whatever `alloc=` is. Strategies often hold cash, so compare the
-  `invested` figure, Sharpe ratio and drawdown as well as the return.
+  `invested` figure, Sharpe ratio and drawdown as well as the return. The last line
+  of the output shows buy and hold with the same average amount invested, which
+  tells you whether the strategy's timing helped or it just held less.
+- Strategies get earlier prices to look back on, so they can trade from the first
+  bar. In real mode this works for daily bars with `start=` or a period in days,
+  months or years. Otherwise the strategy starts in cash, and a note says so.
 - **Limitations to keep in mind**: no shorting or leverage, a flat trading cost
   rather than realistic spread and slippage, and orders fill at the same closing
   price that triggered them. Prices in different currencies aren't converted. A

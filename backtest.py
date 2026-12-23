@@ -11,7 +11,9 @@ Good for comparing strategy *logic*, not a substitute for a real backtester.
 
 import math
 import random
+import re
 import statistics
+from datetime import date, timedelta
 
 from portfolio import Portfolio, STARTING_CASH
 from market import RandomWalkMarket
@@ -38,10 +40,23 @@ def simulate_history(periods=252, symbols=None, seed=None):
     return paths
 
 
-def fetch_history(symbols, period="1y", interval="1d", start=None, end=None):
+def period_start(period, today=None):
+    """First day of a yfinance period such as "6mo" or "2y". None for others ("max", "ytd")."""
+    m = re.fullmatch(r"(\d+)(d|mo|y)", str(period))
+    if not m:
+        return None
+    days = {"d": 1, "mo": 30.44, "y": 365.25}[m.group(2)]
+    return (today or date.today()) - timedelta(days=round(int(m.group(1)) * days))
+
+
+def fetch_history(symbols, period="1y", interval="1d", start=None, end=None, warmup=0):
     """Pull real historical closes via yfinance. Needs internet + yfinance installed.
     If start and/or end are given, they take priority over period (matches
-    yfinance's own history() convention: period and start/end are mutually exclusive)."""
+    yfinance's own history() convention: period and start/end are mutually exclusive).
+
+    warmup: also fetch this many bars from before the period (daily bars only), so a
+    strategy that needs past prices can trade from the first day.
+    Returns (paths, number of warm-up bars at the start of each path)."""
     try:
         import yfinance as yf
     except ImportError as e:
@@ -50,6 +65,12 @@ def fetch_history(symbols, period="1y", interval="1d", start=None, end=None):
             "Install it with:  pip install yfinance"
         ) from e
     intraday = interval[-1] in "mh"  # 1m, 90m, 1h... but not 1mo
+    first_day = None
+    if warmup and interval == "1d":
+        first_day = date.fromisoformat(str(start)) if start else (None if end else period_start(period))
+    if first_day:
+        # About 1.45 calendar days per trading day, plus a margin for holidays.
+        start = (first_day - timedelta(days=int(warmup * 1.6) + 15)).isoformat()
     series = {}
     for sym in symbols:
         sym = sym.upper()
@@ -69,13 +90,22 @@ def fetch_history(symbols, period="1y", interval="1d", start=None, end=None):
             }
         except Exception as e:
             print(f"  [warn] couldn't fetch history for {sym}: {e}")
+    n_warm = 0
+    if first_day and series:
+        shared = sorted(set.intersection(*(set(s) for s in series.values())))
+        before = [d for d in shared if d < first_day]
+        n_warm = min(warmup, len(before))
+        drop = set(before[: len(before) - n_warm])
+        series = {sym: {d: c for d, c in s.items() if d not in drop} for sym, s in series.items()}
+    if n_warm < warmup:
+        print(f"  [note] only {n_warm} of {warmup} warm-up bars available: the strategy sits in cash until it has enough")
     paths = align_by_date(series)
     if series:
         kept = len(next(iter(paths.values()), []))
         longest = max(len(s) for s in series.values())
         if kept < longest:
             print(f"  [note] using the {kept} bars all symbols share (longest history: {longest})")
-    return paths
+    return paths, n_warm
 
 
 def align_by_date(series):
@@ -118,12 +148,13 @@ def compute_metrics(equity_curve, periods_per_year=252):
     }
 
 
-def run_backtest(price_paths, strategy, alloc=None, periods_per_year=252, cost=DEFAULT_COST):
+def run_backtest(price_paths, strategy, alloc=None, periods_per_year=252, cost=DEFAULT_COST, warmup=0):
     """price_paths: {symbol: [prices...]} aligned, equal length per symbol.
     strategy: a Strategy instance.
     alloc: fraction of total equity to put into each BUY, limited by the cash available.
         Default: an equal share per symbol, so buy-and-hold ends up fully invested.
     cost: fraction of trade value lost on each buy and each sell (0.001 = 0.1%).
+    warmup: leading bars that strategies can look back on but that aren't traded or scored.
     Returns {"portfolio", "equity_curve", "metrics"}."""
     symbols = list(price_paths.keys())
     n_periods = min((len(v) for v in price_paths.values()), default=0)
@@ -131,10 +162,11 @@ def run_backtest(price_paths, strategy, alloc=None, periods_per_year=252, cost=D
         alloc = 1 / len(symbols) if symbols else 0.0
     portfolio = Portfolio()
     wins = losses = buys = sells = 0
-    equity_curve = []
+    # With a warm-up, the curve starts from the cash held just before the first traded bar.
+    equity_curve = [portfolio.cash] if warmup else []
     invested = []  # fraction of equity held in shares at each bar
 
-    for t in range(n_periods):
+    for t in range(warmup, n_periods):
         prices_t = {sym: price_paths[sym][t] for sym in symbols}
         for sym in symbols:
             history_so_far = price_paths[sym][: t + 1]
@@ -167,7 +199,7 @@ def run_backtest(price_paths, strategy, alloc=None, periods_per_year=252, cost=D
         invested.append(portfolio.market_value(prices_t) / equity if equity else 0.0)
 
     open_positions = []
-    if n_periods > 0:
+    if n_periods > warmup:
         for sym, pos in portfolio.positions.items():
             last = prices_t.get(sym, 0.0)
             unrealized = (last - pos["avg_cost"]) * pos["qty"]
@@ -187,6 +219,14 @@ def run_backtest(price_paths, strategy, alloc=None, periods_per_year=252, cost=D
     metrics["open_positions"] = open_positions
 
     return {"portfolio": portfolio, "equity_curve": equity_curve, "metrics": metrics}
+
+
+def hold_less(benchmark_curve, fraction, periods_per_year=252):
+    """Metrics for putting only `fraction` of the money into buy and hold and leaving the
+    rest in cash. If a strategy is on average 46% invested, comparing it with fraction=0.46
+    shows whether its timing helped or it simply held less."""
+    base = benchmark_curve[0]
+    return compute_metrics([base * (1 - fraction) + v * fraction for v in benchmark_curve], periods_per_year)
 
 
 def save_comparison_chart(curves, path="backtest_chart.png"):
