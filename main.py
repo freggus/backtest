@@ -162,6 +162,7 @@ def print_metrics_row(label, m):
         f"annualised {m['annualized_return_pct']:>+8.2f}%   "
         f"sharpe {m['sharpe']:>6.2f}   "
         f"max dd {m['max_drawdown_pct']:>7.2f}%   "
+        f"invested {m['avg_invested_pct']:>3.0f}%   "
         f"trades {m['trades']:>4} ({m.get('buys', '?')} buy / {m.get('sells', '?')} sell)   win rate {wr}"
     )
     for p in m.get("open_positions", []):
@@ -193,7 +194,8 @@ Commands:
                            sim params:  periods=252 seed=42
                            real params: period=1y interval=1d, OR start=YYYY-MM-DD end=YYYY-MM-DD
                                         (start/end override period when given; dates must be YYYY-MM-DD)
-                           shared:      alloc=0.2 (fraction of cash per trade) ppy=252 chart=file.png
+                           shared:      alloc=0.2 (fraction of equity per buy; default: equal share per symbol)
+                                        cost=0.001 (lost on each buy and sell) ppy=252 chart=file.png
                            strategy params appended the same way, e.g. fast=10 slow=30
   auto STRAT [SYMS] [k=v ...]
                            run a strategy live against this paper portfolio
@@ -302,7 +304,9 @@ def do_backtest(mode, market, args_):
         return
 
     symbols_arg, kv = _split_symbols_and_kv(rest)
-    alloc = float(kv.pop("alloc", 0.2))
+    alloc = kv.pop("alloc", None)
+    alloc = float(alloc) if alloc is not None else None
+    cost = float(kv.pop("cost", backtest.DEFAULT_COST))
     periods_per_year = int(kv.pop("ppy", 252))
     chart_path = kv.pop("chart", None)
 
@@ -337,13 +341,14 @@ def do_backtest(mode, market, args_):
         return
 
     strategy = strategy_cls(**kv)
-    result = backtest.run_backtest(price_paths, strategy, alloc=alloc, periods_per_year=periods_per_year)
+    result = backtest.run_backtest(price_paths, strategy, alloc=alloc, periods_per_year=periods_per_year, cost=cost)
+    # The benchmark ignores alloc: it is always fully invested, in equal shares.
     benchmark = backtest.run_backtest(
-        price_paths, STRATEGIES["buy_and_hold"](), alloc=alloc, periods_per_year=periods_per_year
+        price_paths, STRATEGIES["buy_and_hold"](), periods_per_year=periods_per_year, cost=cost
     )
 
     n_bars = min(len(v) for v in price_paths.values())
-    print(f"\nBacktest: {strategy.name} on {', '.join(sorted(price_paths))} over {n_bars} bars")
+    print(f"\nBacktest: {strategy.name} on {', '.join(sorted(price_paths))} over {n_bars} bars, {cost:.2%} cost per trade")
     print_metrics_row(strategy.name, result["metrics"])
     print_metrics_row("buy_and_hold", benchmark["metrics"])
 
